@@ -9,7 +9,7 @@
 
 ## Overview
 
-Members can self-assign roles from a curated list using a single `/roles` command. Admins manage the list via `/roles config` subcommands. All admin commands are invisible to non-admins (Discord `defaultMemberPermissions`) and intended to be run in a bot-managed private `#bot-admin` channel created on first startup.
+Members can self-assign roles from a curated list using a single `/roles` command. Admins manage the list via `/roles config` subcommands. Admin commands are invisible to non-admins via Discord's `defaultMemberPermissions` flag and intended to be run in a bot-managed private `#bot-admin` channel created on first startup.
 
 ---
 
@@ -19,15 +19,18 @@ Follows Phase 1 module conventions exactly. New module: `src/modules/roles/`.
 
 ```
 src/modules/roles/
-├── index.ts       # ClientReady hook (admin channel), slash command builder, interaction router
+├── index.ts       # ClientReady hook (admin channel), slash command builder, single InteractionCreate listener
 ├── commands.ts    # handleRolesMenu, handleRolesSelect, handleConfigAdd, handleConfigRemove, handleConfigList
-└── storage.ts     # readAssignableRoles, writeAssignableRoles
+└── storage.ts     # Zod schema, readAssignableRoles(guildId), writeAssignableRoles(guildId, ids)
 
 data/
-└── roles.json     # { "assignable": ["role-id-1", "role-id-2"] }
+└── roles.json     # { "[guildId]": { "assignable": ["role-id-1", "role-id-2"] } }
 
-tests/integration/
-└── roles.test.ts
+tests/
+├── helpers/
+│   └── mockSelectMenu.ts          # createMockSelectMenuInteraction factory (new)
+└── integration/
+    └── roles.test.ts
 ```
 
 ---
@@ -36,69 +39,134 @@ tests/integration/
 
 On `Events.ClientReady`, the bot:
 
-1. Looks for an existing channel named `bot-admin` in the guild (`guild.channels.cache.find`).
-2. If found: does nothing (idempotent).
-3. If not found: creates a text channel named `bot-admin` with two permission overwrites:
-   - `@everyone` — deny `ViewChannel`
-   - Role with `Administrator` flag — allow `ViewChannel`, `SendMessages`, `ReadMessageHistory`
-4. Logs `[roles] Created #bot-admin channel` to console.
+1. Resolves the guild via `client.guilds.cache.get(process.env['GUILD_ID'] ?? '')`. If the guild is not in cache (returns `undefined`), log `[roles] Warning: guild not found in cache — skipping #bot-admin setup` and return. The `ClientReady` event fires after guilds are fully populated, so `undefined` here means `GUILD_ID` is misconfigured.
+2. Looks for a channel named `bot-admin` using `guild.channels.cache.find(c => c.name === 'bot-admin')` — `find` by name, not `get` by ID.
+3. If found: does nothing (idempotent).
+4. If not found: creates a text channel `bot-admin` with:
+   - `@everyone` — deny `PermissionFlagsBits.ViewChannel`
+   - Administrator members — allow `ViewChannel`, `SendMessages`, `ReadMessageHistory`
+5. Logs `[roles] Created #bot-admin channel`.
 
-If the bot lacks `ManageChannels` permission, it logs a warning and continues — the channel creation is best-effort.
+If the bot lacks `ManageChannels`: log `[roles] Warning: cannot create #bot-admin — missing ManageChannels permission` and continue. Channel creation is best-effort; it does not block startup.
+
+---
+
+## Interaction Routing (index.ts)
+
+A **single** `InteractionCreate` listener, matching the existing pattern in `rules/index.ts`:
+
+```ts
+client.on(Events.InteractionCreate, async (interaction) => {
+  if (interaction.isStringSelectMenu() && interaction.customId === 'roles:select') {
+    await handleRolesSelect(interaction)
+    return
+  }
+  if (!interaction.isChatInputCommand() || interaction.commandName !== 'roles') return
+
+  const sub = interaction.options.getSubcommand()
+  // route to config handlers...
+})
+```
+
+Both branches wrapped in the same top-level try/catch.
+
+---
+
+## Permission Model
+
+Admin commands use `defaultMemberPermissions: PermissionFlagsBits.Administrator` on the `SlashCommandBuilder`. This causes Discord to hide the commands entirely from non-admin users in the command picker. **No runtime `isAdmin()` check is added in the handler functions** — Discord enforces the permission at the API level. This is a deliberate divergence from the `rules` module's runtime check approach; the two approaches achieve the same result, but `defaultMemberPermissions` is cleaner for commands that should be fully invisible.
 
 ---
 
 ## Commands
 
-### `/roles` — Everyone
+### `handleRolesMenu(interaction: ChatInputCommandInteraction): Promise<void>`
 
-Replies **ephemerally** with a `StringSelectMenuBuilder` listing all configured self-assignable roles.
+Called when a member runs `/roles` (no subcommand).
 
-- Roles the invoking member already holds are prefixed with `✓`.
-- `min_values: 0`, `max_values: all configured roles` — allows full deselection.
-- If no roles are configured: reply with `"No self-assignable roles have been set up yet."` (ephemeral).
-- If any configured role ID no longer exists in the guild: silently exclude it from the menu (stale data defence).
+1. Read `readAssignableRoles(interaction.guildId!)`.
+2. Filter out stale IDs not present in `interaction.guild!.roles.cache`.
+3. If the filtered list is empty: `interaction.reply({ content: 'No self-assignable roles have been set up yet.', ephemeral: true })` — no components.
+4. Build a `StringSelectMenuBuilder`:
+   - `customId: 'roles:select'`
+   - `min_values: 0` — allows full deselection (empty submission removes all assignable roles the member holds)
+   - `max_values: <filtered count>`
+   - Options: one per role. Label = role name. If the member already holds the role, prefix the label with `✓ `.
+5. Wrap in `ActionRowBuilder<StringSelectMenuBuilder>`.
+6. `interaction.reply({ content: 'Select your roles:', components: [row], ephemeral: true })` — pass the builder instance directly (discord.js serialises internally, same pattern as `EmbedBuilder` in rules module).
 
-On select menu submission (`customId: 'roles:select'`):
-1. Diff: desired set (what user selected) vs current set (roles member already holds from the assignable list).
-2. Add roles in desired but not current.
-3. Remove roles in current but not desired.
-4. Reply with `"Roles updated."` (ephemeral). If nothing changed: `"No changes made."`.
+### `handleRolesSelect(interaction: StringSelectMenuInteraction): Promise<void>`
 
-### `/roles config add @role` — Admin only
+Called when the select menu is submitted.
 
-- `defaultMemberPermissions: PermissionFlagsBits.Administrator`
-- Reads `roles.json`, appends the role ID if not already present, writes back.
-- Replies ephemeral: `"@RoleName added to self-assignable roles."` or `"@RoleName is already in the list."`
+1. `const desired = new Set(interaction.values)` — selected role IDs (empty Set = full deselect).
+2. `const assignable = new Set(readAssignableRoles(interaction.guildId!))`.
+3. `const currentHeld` = member's roles that are in `assignable`.
+4. `const toAdd` = desired roles not in `currentHeld`.
+5. `const toRemove` = `currentHeld` roles not in `desired`.
+6. Call `member.roles.add([...toAdd])` and `member.roles.remove([...toRemove])` if non-empty. These calls are made independently — if one throws (e.g. role above bot's highest role), it is caught by the top-level try/catch; partial application is acceptable.
+7. `interaction.update({ content: toAdd.size + toRemove.size > 0 ? 'Roles updated.' : 'No changes made.', components: [] })` — clears the menu after submission.
 
-### `/roles config remove @role` — Admin only
+`interaction.update` modifies the original ephemeral message in-place; `ephemeral` is not re-specified on `update`.
 
-- `defaultMemberPermissions: PermissionFlagsBits.Administrator`
-- Reads `roles.json`, removes the role ID if present, writes back.
-- Replies ephemeral: `"@RoleName removed."` or `"@RoleName was not in the list."`
+### `handleConfigAdd(interaction: ChatInputCommandInteraction): Promise<void>`
 
-### `/roles config list` — Admin only
+- `defaultMemberPermissions: PermissionFlagsBits.Administrator` (set on builder in `index.ts`)
+- Option: `.addRoleOption(opt => opt.setName('role').setDescription('Role to add').setRequired(true))`
+- Retrieve: `const role = interaction.options.getRole('role', true)`
+- Read list, append `role.id` if not present, write back.
+- Reply ephemeral: `"✅ @RoleName added to self-assignable roles."` or `"ℹ @RoleName is already in the list."`
 
-- `defaultMemberPermissions: PermissionFlagsBits.Administrator`
-- Reads `roles.json`, resolves each ID to a role name via `guild.roles.cache`.
-- Replies ephemeral with a numbered embed listing configured roles.
-- If empty: `"No self-assignable roles configured yet."`
-- Stale IDs (role deleted from Discord): shown as `⚠ Unknown role (id: xxx)`.
+### `handleConfigRemove(interaction: ChatInputCommandInteraction): Promise<void>`
+
+- Same `defaultMemberPermissions` and `addRoleOption` pattern.
+- Remove `role.id` from list if present, write back.
+- Reply ephemeral: `"✅ @RoleName removed."` or `"ℹ @RoleName was not in the list."`
+
+### `handleConfigList(interaction: ChatInputCommandInteraction): Promise<void>`
+
+- Read list. Resolve each ID via `interaction.guild!.roles.cache.get(id)`.
+- Empty list: reply ephemeral `"No self-assignable roles configured yet."` (no embed).
+- Non-empty: reply ephemeral with an `EmbedBuilder` — title `"Self-Assignable Roles"`, description = numbered list. Stale IDs shown as `⚠ Unknown role (id: xxx)`.
 
 ---
 
 ## Storage
 
-**File:** `data/roles.json`
+**File:** `data/roles.json` — scoped per guild, matching all other storage modules.
 
 ```json
-{ "assignable": ["role-id-1", "role-id-2"] }
+{
+  "guild-id-1": { "assignable": ["role-id-1", "role-id-2"] }
+}
 ```
 
-`src/modules/roles/storage.ts` wraps `readJson`/`writeJson` from Phase 1's `json-store.ts`:
+**Zod schemas** defined in `src/modules/roles/storage.ts`:
 
 ```ts
-export function readAssignableRoles(): string[]
-export function writeAssignableRoles(ids: string[]): Promise<void>
+const GuildRolesSchema = z.object({ assignable: z.array(z.string()) })
+const RolesFileSchema = z.record(z.string(), GuildRolesSchema)
+```
+
+**`readAssignableRoles(guildId: string): string[]`**
+
+```ts
+const raw = readJson<unknown>('roles.json', {})
+const parsed = RolesFileSchema.safeParse(raw)
+const data = parsed.success ? parsed.data : {}
+return data[guildId]?.assignable ?? []
+```
+
+If `safeParse` fails (corrupt file), the whole file falls back to `{}`, meaning all guilds get `[]` — same graceful-fallback pattern as `config.ts`.
+
+**`writeAssignableRoles(guildId: string, ids: string[]): Promise<void>`**
+
+```ts
+const raw = readJson<unknown>('roles.json', {})
+const parsed = RolesFileSchema.safeParse(raw)
+const data = parsed.success ? parsed.data : {}
+data[guildId] = { assignable: ids }
+return writeJson('roles.json', data)
 ```
 
 ---
@@ -107,64 +175,109 @@ export function writeAssignableRoles(ids: string[]): Promise<void>
 
 | Scenario | Handling |
 |---|---|
-| Bot lacks `ManageRoles` permission when toggling | Reply: `"I don't have permission to manage roles. Please check my role permissions."` (ephemeral) |
+| Bot lacks `ManageRoles` when toggling | Caught in top-level try/catch; reply ephemeral `"Something went wrong managing your roles. Please try again."` — intentionally uses the same generic message as other modules to avoid leaking internals |
 | Bot lacks `ManageChannels` on startup | Log warning, skip channel creation, continue |
-| Role deleted from Discord but still in `roles.json` | Silently filtered from menu; not auto-cleaned from JSON (harmless, cleaned on next config remove) |
-| Select menu submitted with no options (full deselect) | Remove all assignable roles the member currently holds |
-| `/roles config add` with a role above the bot's highest role | Discord API will reject the role assignment — reply: `"I can't manage that role (it's above my highest role)."` |
+| Role deleted from Discord but still in `roles.json` | Silently filtered from menu; not auto-cleaned from JSON |
+| Full deselect (`interaction.values = []`) | `desired` = empty Set → `toRemove` = all assignable roles member holds |
+| Role above bot's highest role | Caught in top-level try/catch; same generic error reply |
+
+Top-level catch (single listener, same as rules module):
+```ts
+} catch (err) {
+  console.error('[roles]', err)
+  const msg = 'Something went wrong managing your roles. Please try again.'
+  if (!interaction.replied && !interaction.deferred)
+    await interaction.reply({ content: msg, ephemeral: true })
+}
+```
 
 ---
 
-## Data Flow
+## Test Helpers Required
 
+### Extend `tests/helpers/mockInteraction.ts`
+
+Add `getRole` to the `options` object:
+```ts
+getRole: vi.fn((name: string) => (options[name] as { id: string; name: string } | null | undefined) ?? null),
 ```
-/roles
-  → readAssignableRoles()
-  → guild.roles.cache (filter stale)
-  → build StringSelectMenuBuilder
-  → reply ephemeral
 
-roles:select interaction
-  → parse selected IDs
-  → diff against member.roles.cache
-  → member.roles.add(toAdd) / member.roles.remove(toRemove)
-  → update reply
-
-/roles config add @role
-  → readAssignableRoles()
-  → append if not present
-  → writeAssignableRoles()
-  → reply ephemeral
-
-ClientReady
-  → guild.channels.cache.find('bot-admin')
-  → if missing: guild.channels.create({ name: 'bot-admin', permissionOverwrites: [...] })
+Add `remove` to `member.roles`:
+```ts
+roles: {
+  cache: new Map(),
+  add: vi.fn().mockResolvedValue(undefined),
+  remove: vi.fn().mockResolvedValue(undefined),  // ← new
+},
 ```
+
+### New: `tests/helpers/mockSelectMenu.ts`
+
+```ts
+export interface MockSelectMenuOptions {
+  customId: string
+  values: string[]           // selected role IDs
+  userId?: string
+  guildId?: string
+  memberId?: string
+  currentRoleIds?: string[]  // roles the member already holds (for diff testing)
+}
+
+export function createMockSelectMenuInteraction(opts: MockSelectMenuOptions): StringSelectMenuInteraction
+```
+
+The returned mock includes:
+- `customId`, `values`, `guildId`, `user.id`
+- `member.roles.cache` — pre-populated `Map<string, { id: string }>` seeded from `currentRoleIds` (each entry `{ id }` where the key equals `id`)
+- `member.roles.add: vi.fn().mockResolvedValue(undefined)`
+- `member.roles.remove: vi.fn().mockResolvedValue(undefined)`
+- `update: vi.fn().mockResolvedValue(undefined)`
+- `reply: vi.fn().mockResolvedValue(undefined)`
+- `replied: false`
+- `deferred: false`
+- `isStringSelectMenu: vi.fn().mockReturnValue(true)`
+- `isChatInputCommand: vi.fn().mockReturnValue(false)`
 
 ---
 
 ## Testing Strategy
 
-**Integration tests** (`tests/integration/roles.test.ts`) — mocked discord.js, real storage via `testStorage` helper.
+All tests in `tests/integration/roles.test.ts`. Use the `resetStorage()` + dynamic re-import pattern from `rules.test.ts`:
+
+```ts
+beforeEach(async () => {
+  resetStorage()
+  const mod = await import('../../src/modules/roles/commands.ts?t=' + Date.now())
+  handleRolesMenu = mod.handleRolesMenu
+  // ...
+})
+```
 
 Tests labelled CONTRACT, BOUNDARY, or BEHAVIOUR:
 
-- CONTRACT: `/roles config add` → role appears in select menu
-- CONTRACT: `/roles config remove` → role removed from select menu
-- CONTRACT: role selection assigns the role to the member
-- CONTRACT: deselecting a role removes it from the member
-- BOUNDARY: `/roles config add` with already-present role is idempotent
-- BOUNDARY: `/roles config remove` on non-present role replies gracefully
-- BOUNDARY: `/roles` with empty configured list shows "no roles" message
-- BOUNDARY: stale role ID silently excluded from menu
-- BEHAVIOUR: roles the member already holds shown with `✓` prefix
+- CONTRACT: `/roles config add` → role ID in `readAssignableRoles(guildId)`
+- CONTRACT: `/roles config remove` → role ID gone from `readAssignableRoles(guildId)`
+- CONTRACT: select with new role ID → `member.roles.add` called with that ID
+- CONTRACT: select without a currently-held role → `member.roles.remove` called
+- CONTRACT: `values = []` → `member.roles.remove` called for all currently-held assignable roles
+- BOUNDARY: add duplicate role → `readAssignableRoles` returns list without duplicates
+- BOUNDARY: remove non-present role → no throw, "was not in the list" reply
+- BOUNDARY: `/roles` with empty configured list → reply has no `components`, content contains "No self-assignable roles"
+- BOUNDARY: stale role ID — configure a role ID that is absent from `interaction.guild.roles.cache` → that ID absent from the select menu options
+- BEHAVIOUR: held roles shown with `✓ ` prefix — assert on the first component row's select menu options: `reply.mock.calls[0][0].components[0].components[0].options.find(o => o.label.startsWith('✓'))` (builders are passed as instances; access `.options` directly on the `StringSelectMenuBuilder`)
 
-Admin channel bootstrap is **not unit-tested** (requires live Discord API guild/channel creation) — verified manually on deploy.
+Admin channel bootstrap is not unit-tested — verified manually on deploy.
+
+---
+
+## Wiring Changes (existing files)
+
+**`src/index.ts`** — add `registerRolesModule(client)` alongside existing module registrations.
+
+**`src/deploy-commands.ts`** — add `rolesCommand.toJSON()` to the `commands` array.
 
 ---
 
 ## Deploy Notes
 
-No new env vars or config.json fields required. The bot needs `Manage Roles` and `Manage Channels` Discord permissions granted in the server.
-
-After deploying, run `bun run deploy-commands` to register the updated `/roles` command with its subcommands.
+Bot needs `Manage Roles` and `Manage Channels` Discord permissions. Run `bun run deploy-commands` after deploy.
