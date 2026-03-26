@@ -1,0 +1,17 @@
+app = "my-discord-bot"
+primary_region = "sin"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  NODE_ENV = "production"
+
+[mounts]
+  source = "bot_data"
+  destination = "/app/data"
+
+[deploy]
+  # Required: volume can only be attached to one VM at a time
+  # "immediate" stops the old VM before starting the new one
+  strategy = "immediate"
