@@ -1,0 +1,8 @@
+node_modules/
+.env
+.superpowers/
+tests/
+docs/
+*.md
+.git/
+data/
