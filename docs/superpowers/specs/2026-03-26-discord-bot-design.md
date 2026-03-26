@@ -2,7 +2,7 @@
 
 **Date:** 2026-03-26
 **Project:** Private Discord Server Bot
-**Stack:** TypeScript, Node.js, discord.js v14
+**Stack:** TypeScript (strict), Bun runtime, discord.js v14
 
 ---
 
@@ -245,17 +245,25 @@ discord.js Client (src/client.ts)
 
 ## Key Libraries
 
-| Purpose | Library |
+| Purpose | Library / Tool |
 |---|---|
+| Runtime | **Bun** (runs TypeScript natively — no build step) |
 | Discord API | `discord.js v14` |
 | Voice audio | `@discordjs/voice` |
 | YouTube audio | `yt-dlp-wrap` (shells out to `yt-dlp` binary for stream URL) |
-| Audio encoding | `@discordjs/opus`, `ffmpeg-static` |
-| TypeScript runtime (dev) | `tsx` |
-| Config/env | `dotenv` |
-| Atomic file writes | `write-file-atomic` (prevents JSON corruption on crash mid-write) |
-| Runtime validation | `zod` (validates JSON files and config on startup) |
-| Testing | `vitest` |
+| Audio encoding | `@discordjs/opus` (N-API addon — Bun-compatible); fallback: `opusscript` |
+| Config/env | `dotenv` (or Bun's native `Bun.env`) |
+| Atomic file writes | `write-file-atomic` |
+| Runtime validation | `zod` |
+| Testing | `vitest` (runs under Bun) |
+
+### Why Bun
+
+- **TypeScript runs natively** — no `tsc` compile step, no `tsx`, no `ts-node`. `bun run src/index.ts` just works.
+- **Faster installs** — `bun install` is ~10× faster than `npm install`, relevant on Fly.io deploy.
+- **Smaller Dockerfile** — no `dist/` folder, no compile step, source `.ts` files run directly.
+- **N-API compatible** — `@discordjs/opus` is a Node-API native addon; Bun supports N-API natively. If a build issue occurs, swap to `opusscript` (pure JS, slightly slower).
+- **Built-in test runner** — `bun test` is an option, but we use `vitest` for its richer assertion API and coverage tooling.
 
 ### Music Audio Pipeline
 
@@ -424,22 +432,26 @@ This mounts `/app/data` as persistent storage so `rules.json`, `xp.json`, `birth
 
 ### Dockerfile
 ```dockerfile
-FROM node:20-alpine
-# yt-dlp and ffmpeg available directly via apk on Alpine
-RUN apk add --no-cache yt-dlp ffmpeg
+FROM oven/bun:1-alpine
+# yt-dlp and ffmpeg via apk
+RUN apk add --no-cache yt-dlp ffmpeg python3
 WORKDIR /app
-COPY package*.json ./
-RUN npm ci --production
-COPY dist/ ./dist/
-CMD ["node", "dist/index.js"]
+COPY package.json bun.lockb ./
+RUN bun install --frozen-lockfile --production
+COPY src/ ./src/
+COPY tsconfig.json ./
+# Bun runs TypeScript directly — no compile step needed
+CMD ["bun", "run", "src/index.ts"]
 ```
+
+No `dist/` directory, no `tsc` build, no `tsx` wrapper. Source TypeScript runs as-is.
 
 ### Command Registration
 
 Slash commands must be registered with Discord's API once before they appear. Run this after any command changes:
 
 ```bash
-npx tsx src/deploy-commands.ts
+bun run src/deploy-commands.ts
 ```
 
 This calls Discord's REST API to register all slash commands guild-scoped (instant) during development, and globally (up to 1h propagation) for production.
@@ -464,6 +476,13 @@ fly secrets set GUILD_ID=xxx
 
 Channel IDs and role IDs (`WELCOME_CHANNEL_ID`, `VERIFIED_ROLE_ID`, `MOD_LOG_CHANNEL_ID`) are stored in `data/config.json` on the persistent volume — not as secrets.
 
+### Local Development
+```bash
+bun install                    # install deps
+bun run src/index.ts           # run bot (TypeScript natively, no compile step)
+bun run src/deploy-commands.ts # register slash commands
+```
+
 ### Deploy
 ```bash
 fly launch     # first time
@@ -471,6 +490,88 @@ fly deploy     # subsequent deploys
 ```
 
 Fly.io free tier provides 3 shared VMs — sufficient for a single persistent bot process.
+
+---
+
+## TypeScript Enforcement
+
+TypeScript is not optional — it is the language. No `.js` files exist in `src/`. All configuration, all tests, all scripts are `.ts`.
+
+### tsconfig.json
+
+```json
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "exactOptionalPropertyTypes": true,
+    "skipLibCheck": false,
+    "types": ["bun-types"]
+  },
+  "include": ["src/**/*", "tests/**/*"],
+  "exclude": ["node_modules"]
+}
+```
+
+Key flags:
+- `strict` — enables `strictNullChecks`, `strictFunctionTypes`, `strictBindCallApply`, `noImplicitAny`, etc.
+- `noUncheckedIndexedAccess` — `arr[0]` returns `T | undefined`, not `T` (catches silent runtime crashes)
+- `noImplicitReturns` — every code path in a function must return explicitly
+- `exactOptionalPropertyTypes` — `{ foo?: string }` means `foo` is `string | undefined`, not also `null`
+
+### ESLint
+
+```jsonc
+// .eslintrc.json
+{
+  "extends": [
+    "plugin:@typescript-eslint/recommended",
+    "plugin:@typescript-eslint/recommended-requiring-type-checking"
+  ],
+  "rules": {
+    "@typescript-eslint/no-explicit-any": "error",
+    "@typescript-eslint/no-floating-promises": "error",
+    "@typescript-eslint/switch-exhaustiveness-check": "error",
+    "@typescript-eslint/consistent-type-imports": "error",
+    "no-console": "off"
+  }
+}
+```
+
+`no-floating-promises` is the most important rule for a Discord bot — every `interaction.reply()`, `channel.send()`, and `member.roles.add()` returns a Promise. Forgetting `await` on them causes silent failures that are hard to debug.
+
+### Type-check script
+
+```json
+// package.json scripts
+{
+  "typecheck": "tsc --noEmit",
+  "lint": "eslint src tests --ext .ts",
+  "test": "vitest run",
+  "test:watch": "vitest",
+  "test:coverage": "vitest run --coverage"
+}
+```
+
+`bun run typecheck` must pass before every commit. Bun runs TypeScript natively at runtime but does not type-check — `tsc --noEmit` is the type-checking step.
+
+### No `any` policy
+
+`any` is banned. When interacting with external data (JSON files, Discord API payloads, yt-dlp output), use Zod to parse and infer types:
+
+```ts
+// ✅ Correct — Zod parses and types the data
+const config = configSchema.parse(JSON.parse(raw))
+// config is fully typed; no any
+
+// ❌ Banned
+const config = JSON.parse(raw) as any
+```
 
 ---
 
@@ -1014,9 +1115,11 @@ export function resetStorage() {
 
 **Run tests:**
 ```bash
-npm test                # all tests
-npm run test:watch      # watch mode during development (run before writing code)
-npm run test:coverage   # coverage report
+bun run test            # all tests
+bun run test:watch      # watch mode during development (run before writing code)
+bun run test:coverage   # coverage report
+bun run typecheck       # tsc --noEmit type-check (no runtime, just types)
+bun run lint            # ESLint
 ```
 
 ---
