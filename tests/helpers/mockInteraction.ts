@@ -30,6 +30,7 @@ export function createMockInteraction(
     guildId,
     channelId,
     user: { id: userId, tag: 'TestUser#0001', toString: () => `<@${userId}>` },
+    memberPermissions: { has: vi.fn().mockReturnValue(isAdmin) },
     member: {
       id: userId,
       displayName: 'TestUser',
