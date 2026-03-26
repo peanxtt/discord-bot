@@ -9,6 +9,8 @@
     "noFallthroughCasesInSwitch": true,
     "exactOptionalPropertyTypes": true,
     "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
     "types": ["bun-types"]
   },
   "include": ["src/**/*", "tests/**/*"],

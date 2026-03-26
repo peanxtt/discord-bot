@@ -29,7 +29,7 @@ describe('Onboarding — contract', () => {
     const member = createMockMember({ id: 'new-member' })
     await handleMemberJoin(member)
 
-    const channel = member.guild.channels.cache.get('welcome-channel') as { send: ReturnType<typeof vi.fn> }
+    const channel = member.guild.channels.cache.get('welcome-channel') as unknown as { send: ReturnType<typeof vi.fn> }
     expect(channel.send).toHaveBeenCalledOnce()
     expect(channel.send).toHaveBeenCalledWith(
       expect.objectContaining({ embeds: expect.any(Array), components: expect.any(Array) })
@@ -41,7 +41,7 @@ describe('Onboarding — contract', () => {
     const member = createMockMember({ id: 'new-member', displayName: 'Alice' })
     await handleMemberJoin(member)
 
-    const channel = member.guild.channels.cache.get('welcome-channel') as { send: ReturnType<typeof vi.fn> }
+    const channel = member.guild.channels.cache.get('welcome-channel') as unknown as { send: ReturnType<typeof vi.fn> }
     const call = (channel.send as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]
     const embedTitle: string = call.embeds[0].data.title
     expect(embedTitle).toContain('Alice')
@@ -52,7 +52,7 @@ describe('Onboarding — contract', () => {
     const member = createMockMember({ id: 'new-member' })
     await handleMemberJoin(member)
 
-    const channel = member.guild.channels.cache.get('welcome-channel') as { send: ReturnType<typeof vi.fn> }
+    const channel = member.guild.channels.cache.get('welcome-channel') as unknown as { send: ReturnType<typeof vi.fn> }
     const call = (channel.send as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]
     expect(call.components).toHaveLength(1)
     expect(call.components[0].components[0].data.label).toContain("read the rules")
@@ -67,7 +67,7 @@ describe('Onboarding — contract', () => {
     })
     await handleVerifyButton(interaction)
 
-    const member = interaction.guild?.members.cache.get('member-abc') as { roles: { add: ReturnType<typeof vi.fn> } }
+    const member = interaction.guild?.members.cache.get('member-abc') as unknown as { roles: { add: ReturnType<typeof vi.fn> } }
     expect(member.roles.add).toHaveBeenCalledWith('verified-role')
   })
 
@@ -90,7 +90,7 @@ describe('Onboarding — boundaries', () => {
     const member = createMockMember({ id: 'existing', hasRole: true, verifiedRoleId: 'verified-role' })
     await handleMemberJoin(member)
 
-    const channel = member.guild.channels.cache.get('welcome-channel') as { send: ReturnType<typeof vi.fn> }
+    const channel = member.guild.channels.cache.get('welcome-channel') as unknown as { send: ReturnType<typeof vi.fn> }
     expect(channel.send).not.toHaveBeenCalled()
   })
 })
@@ -101,7 +101,7 @@ describe('Onboarding — behaviour', () => {
     const member = createMockMember({ id: 'member-999' })
     await handleMemberJoin(member)
 
-    const channel = member.guild.channels.cache.get('welcome-channel') as { send: ReturnType<typeof vi.fn> }
+    const channel = member.guild.channels.cache.get('welcome-channel') as unknown as { send: ReturnType<typeof vi.fn> }
     const call = (channel.send as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]
     const buttonCustomId: string = call.components[0].components[0].data.custom_id
     expect(buttonCustomId).toContain('member-999')
