@@ -474,172 +474,507 @@ Fly.io free tier provides 3 shared VMs — sufficient for a single persistent bo
 
 ---
 
-## Testing Strategy — TDD + Testing Trophy
+## Testing Strategy — TDD + Testing Trophy (Reference-Grade)
 
 ### Philosophy
 
-Tests are written **before** the code they cover. No test is written or altered solely to make a failing test pass — every test must describe a real behavior that would break if the implementation regressed.
+Tests are written **before** the code they cover (TDD). Every test must do exactly one of three things:
+
+| Test type | Question it answers |
+|---|---|
+| **Contract** | "What does this module promise to always do?" |
+| **Boundary** | "What happens at the exact edge of valid/invalid input?" |
+| **Behaviour** | "What observable outcome does the user experience?" |
+
+A test that does none of these is deleted, not modified to pass. Coverage is a floor (80%), not a goal. A test written only to raise a percentage number is a liability — it gives false confidence and obscures real failures.
+
+**The anti-patterns to eliminate:**
+```ts
+// ❌ Tests implementation detail — fragile, meaningless
+expect(writeFile).toHaveBeenCalledWith('data/rules.json', ...)
+
+// ❌ Trivially true — tests nothing
+expect(result).toBeDefined()
+
+// ❌ Written to pass, not to fail on regression
+expect(true).toBe(true)
+
+// ✅ Tests the contract: "rules added via add are visible in list"
+await handleRulesAdd(interaction({ text: 'No spam' }))
+const reply = await captureReply(handleRulesList)
+expect(reply.embed.description).toContain('No spam')
+```
 
 **Kent C. Dodds' Testing Trophy** applied to this bot:
 
 ```
-        ▲
-       /E2E\         ← few: full bot against real test server
-      /──────\
-     /        \
-    / Integrat \     ← most tests: command handlers + storage
-   /  ion tests \    ← mock Discord API, use real app logic
-  /──────────────\
- /   Unit tests   \  ← pure functions only: formulas, queue, parsers
-/──────────────────\
-  Static Analysis   ← TypeScript strict + ESLint (catches bugs for free)
+          ▲
+         /E2E\           ← few: full bot against real test server (manual)
+        /──────\
+       /        \
+      / Integrat \       ← most tests: command handlers + storage + Discord mock
+     /  ion tests \      ← real app logic, fake Discord objects
+    /──────────────\
+   /   Unit tests   \    ← pure functions only: formulas, parsers, queue ops
+  /──────────────────\
+    Static Analysis      ← TypeScript strict + ESLint (free, always-on)
 ```
 
-**The golden rule**: the more a test resembles how the software is actually used, the more confidence it gives. Integration tests are the sweet spot — they test real behavior without the brittleness of E2E.
+---
 
 ### TDD Workflow
 
-For every feature:
-1. Write a failing test that describes the expected behavior
-2. Run → red
-3. Write the minimum code to pass
-4. Refactor without breaking tests
-5. Repeat
-
-**What NOT to test**: implementation details. Never assert that `writeFile` was called — assert that after `rules add "no spam"`, the rules list includes that rule.
+For every feature, in this order:
+1. Define the **contract** in a comment: what must always be true?
+2. Write a test that fails because the code doesn't exist yet
+3. Write minimum code to make it pass — no extras
+4. Refactor with tests green
+5. Add **boundary** tests for every edge case in the contract
+6. Add **behaviour** tests for each user-visible outcome
 
 ---
 
-### Layer 1 — Static Analysis (free, always on)
+### Layer 1 — Static Analysis
 
 ```json
 // tsconfig.json
-{ "compilerOptions": { "strict": true, "noUncheckedIndexedAccess": true } }
+{
+  "compilerOptions": {
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitReturns": true
+  }
+}
 ```
 
-```bash
-# .eslintrc — catches no-floating-promises, no-explicit-any, etc.
-@typescript-eslint/recommended + plugin:@typescript-eslint/recommended-requiring-type-checking
-```
+ESLint rules that catch real bugs for free: `@typescript-eslint/no-floating-promises`, `@typescript-eslint/no-explicit-any`, `@typescript-eslint/switch-exhaustiveness-check`.
 
 ---
 
-### Layer 2 — Unit Tests (pure logic, no Discord dependency)
+### Layer 2 — Unit Tests
 
-Framework: **Vitest**
+Framework: **Vitest**. Only test pure functions (no I/O, no Discord, no side effects).
 
-Only test functions that are pure (input → output, no side effects, no I/O):
-
-| Test file | What it covers |
-|---|---|
-| `tests/unit/xp.formula.test.ts` | `xpRequired(level)` returns correct threshold at every level boundary |
-| `tests/unit/xp.cooldown.test.ts` | `shouldGrantXP(lastMessageAt, now)` respects 60s cooldown |
-| `tests/unit/queue.test.ts` | enqueue, dequeue, peek, isEmpty, max-size enforcement |
-| `tests/unit/reminder.parse.test.ts` | `parseTimeString("30m")` → ms, edge cases ("1h30m", "90s", garbage input) |
-| `tests/unit/reminder.due.test.ts` | `isDue(reminder, now)` and overdue-by-5min detection |
-| `tests/unit/counting.test.ts` | `isValidNext(current, input)` — correct number, same-user check |
-| `tests/unit/config.validation.test.ts` | Zod schema rejects missing keys, wrong types |
+Each test file lists its **contract** at the top as a comment block, then covers all boundaries.
 
 ---
 
-### Layer 3 — Integration Tests (largest slice, highest value)
+#### `tests/unit/xp.formula.test.ts`
 
-Tests exercise the full command handler + storage path. Discord's `Client`, `Guild`, `Channel`, and `Interaction` objects are mocked using hand-crafted factory helpers — **not** framework-level mocks of Discord internals.
+**Contract**: `xpRequired(level)` returns the minimum cumulative XP to reach `level`.
+Formula: `5 * level² + 50 * level + 100`.
 
-```
-tests/
-├── helpers/
-│   ├── mockInteraction.ts   # createMockInteraction(commandName, options)
-│   ├── mockMember.ts        # createMockMember(overrides)
-│   └── mockMessage.ts       # createMockMessage(overrides)
-├── integration/
-│   ├── rules.test.ts
-│   ├── music.test.ts
-│   ├── onboarding.test.ts
-│   ├── leveling.test.ts
-│   ├── moderation.test.ts
-│   ├── polls.test.ts
-│   ├── reminders.test.ts
-│   └── counting.test.ts
-└── unit/
-    └── (see above)
-```
-
-**Example integration test (rules module):**
 ```ts
-// tests/integration/rules.test.ts
-import { describe, it, expect, beforeEach } from 'vitest'
-import { handleRulesAdd, handleRulesList } from '../../src/modules/rules/commands'
-import { createMockInteraction } from '../helpers/mockInteraction'
-import { resetStorage } from '../helpers/testStorage'
+describe('xpRequired — contract', () => {
+  it('level 0 requires 0 XP (base state)', () => expect(xpRequired(0)).toBe(0))
+  it('level 1 requires 155 XP', () => expect(xpRequired(1)).toBe(155))
+  it('level 2 requires 330 XP', () => expect(xpRequired(2)).toBe(330))
+})
 
-beforeEach(() => resetStorage()) // wipe data/ between tests
-
-describe('/rules add', () => {
-  it('adds a rule and confirms it is listed', async () => {
-    const addInteraction = createMockInteraction('rules', { subcommand: 'add', text: 'No spam' })
-    await handleRulesAdd(addInteraction)
-
-    const listInteraction = createMockInteraction('rules', { subcommand: 'list' })
-    await handleRulesList(listInteraction)
-
-    expect(listInteraction.reply).toHaveBeenCalledWith(
-      expect.objectContaining({ embeds: [expect.objectContaining({ description: expect.stringContaining('No spam') })] })
-    )
+describe('xpRequired — boundaries', () => {
+  it('never returns a negative value', () => {
+    expect(xpRequired(0)).toBeGreaterThanOrEqual(0)
   })
-
-  it('rejects non-admin users', async () => {
-    const interaction = createMockInteraction('rules', { subcommand: 'add', text: 'x', isAdmin: false })
-    await handleRulesAdd(interaction)
-    expect(interaction.reply).toHaveBeenCalledWith(
-      expect.objectContaining({ content: expect.stringContaining('permission'), ephemeral: true })
-    )
+  it('always increases with each level (monotonic)', () => {
+    for (let l = 0; l < 50; l++) {
+      expect(xpRequired(l + 1)).toBeGreaterThan(xpRequired(l))
+    }
+  })
+  it('handles large levels without overflow (level 100)', () => {
+    expect(() => xpRequired(100)).not.toThrow()
+    expect(Number.isFinite(xpRequired(100))).toBe(true)
   })
 })
 ```
 
-**Key integration test scenarios by module:**
+---
 
-| Module | Critical test scenarios |
-|---|---|
-| Onboarding | New member → welcome message sent to correct channel; already-verified member → no duplicate message |
-| Rules | add/list/remove/clear cycle; non-admin blocked; empty rules list handled |
-| Music | `/play` defers reply, resolves track, joins voice; queue max-size enforced; skip clears current and plays next; stop clears queue and disconnects |
-| Leveling | XP granted after message; cooldown prevents double-grant; level-up fires announcement at correct threshold |
-| Moderation | `/warn` persists to warnings.json and logs to mod-log; non-moderator blocked |
-| Reminders | Reminder stored; fires at correct time; overdue reminders on restart get delay prefix |
-| Counting | Valid count advances; invalid count resets and announces; same-user-twice resets |
-| Polls | Button tally increments correctly; duplicate votes not counted; buttons disabled after poll ends |
-| Trivia | First correct answer disables buttons; wrong answer does not disable |
+#### `tests/unit/xp.cooldown.test.ts`
+
+**Contract**: `shouldGrantXP(lastMessageAt, now)` returns `true` only when ≥60s have elapsed.
+
+```ts
+describe('shouldGrantXP — contract', () => {
+  it('grants XP when no prior message (null lastMessageAt)', () =>
+    expect(shouldGrantXP(null, Date.now())).toBe(true))
+  it('grants XP after exactly 60s', () =>
+    expect(shouldGrantXP(Date.now() - 60_000, Date.now())).toBe(true))
+  it('denies XP before 60s have elapsed', () =>
+    expect(shouldGrantXP(Date.now() - 59_999, Date.now())).toBe(false))
+})
+
+describe('shouldGrantXP — boundaries', () => {
+  it('grants at exactly 60000ms (not 59999ms)', () => {
+    const base = 1_000_000
+    expect(shouldGrantXP(base, base + 59_999)).toBe(false)
+    expect(shouldGrantXP(base, base + 60_000)).toBe(true)
+  })
+  it('grants when now === lastMessageAt + 60000 (boundary is inclusive)', () => {
+    const last = 5000
+    expect(shouldGrantXP(last, last + 60_000)).toBe(true)
+  })
+})
+```
 
 ---
 
-### Layer 4 — E2E (few, manual, real test server)
+#### `tests/unit/queue.test.ts`
 
-Run manually before each major phase release. Requires a real Discord test server and a separate dev bot token.
+**Contract**: The guild song queue is a bounded FIFO. Max 20 songs. `enqueue` on a full queue is rejected without modifying the queue.
 
-| Flow | Steps |
+```ts
+describe('Queue — contract', () => {
+  it('starts empty', () => expect(createQueue().isEmpty()).toBe(true))
+  it('enqueue then dequeue returns the same song', () => {
+    const q = createQueue()
+    const song = { title: 'Never Gonna Give You Up', url: 'https://...' }
+    q.enqueue(song)
+    expect(q.dequeue()).toEqual(song)
+  })
+  it('maintains FIFO order', () => {
+    const q = createQueue()
+    q.enqueue({ title: 'A', url: '' })
+    q.enqueue({ title: 'B', url: '' })
+    expect(q.dequeue()?.title).toBe('A')
+    expect(q.dequeue()?.title).toBe('B')
+  })
+})
+
+describe('Queue — boundaries', () => {
+  it('accepts exactly 20 songs (max capacity)', () => {
+    const q = createQueue()
+    for (let i = 0; i < 20; i++) q.enqueue({ title: `Song ${i}`, url: '' })
+    expect(q.size()).toBe(20)
+  })
+  it('rejects the 21st song and returns false', () => {
+    const q = createQueue()
+    for (let i = 0; i < 20; i++) q.enqueue({ title: `Song ${i}`, url: '' })
+    expect(q.enqueue({ title: 'Overflow', url: '' })).toBe(false)
+    expect(q.size()).toBe(20) // unchanged
+  })
+  it('dequeue on empty queue returns null (not throws)', () => {
+    expect(createQueue().dequeue()).toBeNull()
+  })
+  it('peek does not remove the song', () => {
+    const q = createQueue()
+    q.enqueue({ title: 'A', url: '' })
+    q.peek()
+    expect(q.size()).toBe(1)
+  })
+})
+```
+
+---
+
+#### `tests/unit/reminder.parse.test.ts`
+
+**Contract**: `parseTimeString(input)` converts human duration strings to milliseconds. Returns `null` for unparseable input.
+
+```ts
+describe('parseTimeString — contract', () => {
+  it('"30m" → 1800000ms', () => expect(parseTimeString('30m')).toBe(1_800_000))
+  it('"1h" → 3600000ms', () => expect(parseTimeString('1h')).toBe(3_600_000))
+  it('"90s" → 90000ms', () => expect(parseTimeString('90s')).toBe(90_000))
+  it('"1h30m" → 5400000ms', () => expect(parseTimeString('1h30m')).toBe(5_400_000))
+})
+
+describe('parseTimeString — boundaries', () => {
+  it('"0m" → null (zero duration is invalid)', () => expect(parseTimeString('0m')).toBeNull())
+  it('"0s" → null', () => expect(parseTimeString('0s')).toBeNull())
+  it('empty string → null', () => expect(parseTimeString('')).toBeNull())
+  it('garbage input → null (does not throw)', () => expect(parseTimeString('banana')).toBeNull())
+  it('negative value → null', () => expect(parseTimeString('-5m')).toBeNull())
+  it('"1d" → 86400000ms (days supported)', () => expect(parseTimeString('1d')).toBe(86_400_000))
+})
+```
+
+---
+
+#### `tests/unit/reminder.due.test.ts`
+
+**Contract**: `isDue(reminder, now)` is true when `now >= reminder.fireAt`. `isOverdue(reminder, now)` is true when `now > reminder.fireAt + 300_000` (5min grace).
+
+```ts
+describe('isDue — boundaries', () => {
+  it('not due 1ms before fireAt', () =>
+    expect(isDue({ fireAt: 1000 }, 999)).toBe(false))
+  it('due at exactly fireAt', () =>
+    expect(isDue({ fireAt: 1000 }, 1000)).toBe(true))
+  it('due after fireAt', () =>
+    expect(isDue({ fireAt: 1000 }, 2000)).toBe(true))
+})
+
+describe('isOverdue — boundaries', () => {
+  it('not overdue at fireAt + 5min exactly', () =>
+    expect(isOverdue({ fireAt: 0 }, 300_000)).toBe(false))
+  it('overdue at fireAt + 5min + 1ms', () =>
+    expect(isOverdue({ fireAt: 0 }, 300_001)).toBe(true))
+})
+```
+
+---
+
+#### `tests/unit/counting.test.ts`
+
+**Contract**: `isValidNext(state, userId, input)` returns `valid` only when input equals `state.count + 1` AND `userId !== state.lastUserId`.
+
+```ts
+describe('isValidNext — contract', () => {
+  it('accepts the correct next number from a different user', () =>
+    expect(isValidNext({ count: 5, lastUserId: 'a' }, 'b', '6')).toBe(true))
+  it('rejects wrong number', () =>
+    expect(isValidNext({ count: 5, lastUserId: 'a' }, 'b', '7')).toBe(false))
+  it('rejects same user as last', () =>
+    expect(isValidNext({ count: 5, lastUserId: 'a' }, 'a', '6')).toBe(false))
+})
+
+describe('isValidNext — boundaries', () => {
+  it('accepts count advancing from 0 to 1', () =>
+    expect(isValidNext({ count: 0, lastUserId: null }, 'a', '1')).toBe(true))
+  it('rejects non-numeric input', () =>
+    expect(isValidNext({ count: 5, lastUserId: 'a' }, 'b', 'six')).toBe(false))
+  it('rejects decimal input (5.0 is not 6)', () =>
+    expect(isValidNext({ count: 5, lastUserId: 'a' }, 'b', '5.0')).toBe(false))
+  it('rejects empty string', () =>
+    expect(isValidNext({ count: 5, lastUserId: 'a' }, 'b', '')).toBe(false))
+})
+```
+
+---
+
+#### `tests/unit/config.validation.test.ts`
+
+**Contract**: Config schema rejects incomplete or malformed configs at startup.
+
+```ts
+describe('config schema — contract', () => {
+  it('accepts a valid config', () => {
+    expect(() => parseConfig({ WELCOME_CHANNEL_ID: '123', VERIFIED_ROLE_ID: '456', MOD_LOG_CHANNEL_ID: '789', LEVEL_UP_CHANNEL_ID: '000' }))
+      .not.toThrow()
+  })
+  it('rejects a config with missing WELCOME_CHANNEL_ID', () => {
+    expect(() => parseConfig({ VERIFIED_ROLE_ID: '456', MOD_LOG_CHANNEL_ID: '789', LEVEL_UP_CHANNEL_ID: '000' }))
+      .toThrow()
+  })
+})
+
+describe('config schema — boundaries', () => {
+  it('rejects empty string channel IDs', () =>
+    expect(() => parseConfig({ WELCOME_CHANNEL_ID: '', VERIFIED_ROLE_ID: '456', MOD_LOG_CHANNEL_ID: '789', LEVEL_UP_CHANNEL_ID: '000' }))
+      .toThrow())
+  it('rejects null values', () =>
+    expect(() => parseConfig({ WELCOME_CHANNEL_ID: null, VERIFIED_ROLE_ID: '456', MOD_LOG_CHANNEL_ID: '789', LEVEL_UP_CHANNEL_ID: '000' }))
+      .toThrow())
+})
+```
+
+---
+
+### Layer 3 — Integration Tests
+
+Tests exercise the **full command handler → storage → response** path. Discord objects (`Client`, `Guild`, `Channel`, `Interaction`, `GuildMember`, `Message`) are hand-crafted factory mocks — not mocked at the module level. The storage layer points to a temp directory, not `data/`.
+
+**The rule for integration test assertions**: assert on **what the user sees** (the reply embed content, the DM sent, the role assigned), never on how it was achieved.
+
+---
+
+#### `tests/integration/rules.test.ts` — core contracts
+
+```ts
+// Contract: rules added by an admin appear in the list; non-admins are rejected.
+// Contract: removing a rule by index removes only that rule, preserving others.
+// Contract: clearing all rules produces an empty list.
+
+describe('/rules', () => {
+  it('CONTRACT: added rule appears in list', async () => { ... })
+  it('CONTRACT: removed rule no longer appears in list', async () => { ... })
+  it('CONTRACT: remaining rules after remove preserve their text and order', async () => { ... })
+  it('CONTRACT: clear results in an empty rules embed', async () => { ... })
+
+  it('BOUNDARY: add to empty list works (list was empty)', async () => { ... })
+  it('BOUNDARY: remove index 0 (first rule)', async () => { ... })
+  it('BOUNDARY: remove last index', async () => { ... })
+  it('BOUNDARY: remove out-of-range index replies with an error, not a crash', async () => { ... })
+
+  it('BEHAVIOUR: non-admin receives ephemeral permission error', async () => { ... })
+  it('BEHAVIOUR: list on empty rules shows a helpful "no rules set" message', async () => { ... })
+})
+```
+
+---
+
+#### `tests/integration/onboarding.test.ts`
+
+```ts
+// Contract: new member receives a welcome message with a verify button.
+// Contract: clicking verify assigns the configured role and disables the button.
+// Contract: already-verified member does not receive a second welcome.
+
+describe('Onboarding', () => {
+  it('CONTRACT: welcome embed is sent to the configured channel on join', async () => { ... })
+  it('CONTRACT: welcome embed contains a verify button', async () => { ... })
+  it('CONTRACT: verify button click assigns the verified role', async () => { ... })
+  it('CONTRACT: verify button is disabled after click', async () => { ... })
+
+  it('BOUNDARY: member who already has the role does not get a second welcome', async () => { ... })
+  it('BOUNDARY: welcome channel ID missing from config → logs error, does not crash', async () => { ... })
+
+  it('BEHAVIOUR: the welcome message names the joining member', async () => { ... })
+})
+```
+
+---
+
+#### `tests/integration/music.test.ts`
+
+```ts
+// Contract: /play defers reply immediately (does not wait for yt-dlp).
+// Contract: /play on a full queue (20 songs) rejects with an error, does not enqueue.
+// Contract: /stop clears the queue and disconnects from voice.
+// Contract: /skip advances to next song; if queue is empty after skip, bot leaves voice.
+
+describe('Music', () => {
+  it('CONTRACT: /play defers reply before resolving track', async () => { ... })
+  it('CONTRACT: /play resolves track and edits reply with song title', async () => { ... })
+  it('CONTRACT: /play on full queue replies with queue-full error', async () => { ... })
+  it('CONTRACT: /stop clears queue and disconnects', async () => { ... })
+  it('CONTRACT: /skip with next song plays the next song', async () => { ... })
+  it('CONTRACT: /skip on last song leaves voice channel', async () => { ... })
+
+  it('BOUNDARY: /play when user is not in a voice channel → ephemeral error', async () => { ... })
+  it('BOUNDARY: /play with unavailable video (yt-dlp returns error) → informative reply', async () => { ... })
+  it('BOUNDARY: /play when yt-dlp times out (>30s) → timeout error reply', async () => { ... })
+  it('BOUNDARY: /skip when nothing is playing → graceful error', async () => { ... })
+
+  it('BEHAVIOUR: /queue shows song titles in order', async () => { ... })
+  it('BEHAVIOUR: /nowplaying shows current song title', async () => { ... })
+})
+```
+
+---
+
+#### `tests/integration/leveling.test.ts`
+
+```ts
+// Contract: a message grants XP in the range [15, 25].
+// Contract: a second message within 60s grants no additional XP.
+// Contract: reaching the xpRequired threshold fires a level-up announcement.
+
+describe('Leveling', () => {
+  it('CONTRACT: message grants XP between 15 and 25', async () => { ... })
+  it('CONTRACT: XP is persisted (survives a storage reload)', async () => { ... })
+  it('CONTRACT: second message within 60s grants 0 additional XP', async () => { ... })
+  it('CONTRACT: message after 60s grants XP again', async () => { ... })
+  it('CONTRACT: reaching level threshold sends announcement to level-up channel', async () => { ... })
+
+  it('BOUNDARY: first-ever message from a new user creates their XP record', async () => { ... })
+  it('BOUNDARY: level-up announcement fires at exactly the threshold, not before', async () => { ... })
+  it('BOUNDARY: bot messages do not grant XP', async () => { ... })
+})
+```
+
+---
+
+#### `tests/integration/moderation.test.ts`
+
+```ts
+// Contract: /warn persists the warning to warnings.json and DMs the warned user.
+// Contract: all mod actions post an embed to the mod-log channel.
+// Contract: non-moderator cannot use mod commands.
+
+describe('Moderation', () => {
+  it('CONTRACT: /warn persists warning to storage', async () => { ... })
+  it('CONTRACT: /warn DMs the warned user with the reason', async () => { ... })
+  it('CONTRACT: /warn posts to mod-log channel', async () => { ... })
+  it('CONTRACT: /warnings shows full warning history for a user', async () => { ... })
+
+  it('BOUNDARY: /warnings with no prior warnings shows empty history, not a crash', async () => { ... })
+  it('BOUNDARY: /warn user who has left the server → storage still records it', async () => { ... })
+
+  it('BEHAVIOUR: non-moderator receives ephemeral permission error on /warn', async () => { ... })
+  it('BEHAVIOUR: /kick confirmation embed shows username and reason', async () => { ... })
+})
+```
+
+---
+
+#### `tests/integration/reminders.test.ts`
+
+```ts
+// Contract: a reminder fires after the specified duration.
+// Contract: reminders survive a process restart (loaded from disk on startup).
+// Contract: reminders overdue by >5min are delivered with a delay notice.
+
+describe('Reminders', () => {
+  it('CONTRACT: reminder fires at or after the scheduled time', async () => { ... })
+  it('CONTRACT: reminder is removed from storage after firing', async () => { ... })
+  it('CONTRACT: reminders are re-loaded from disk on scheduler init', async () => { ... })
+  it('CONTRACT: overdue reminder (>5min) DM includes delay notice', async () => { ... })
+
+  it('BOUNDARY: parseTimeString("0m") is rejected at command time, not at fire time', async () => { ... })
+  it('BOUNDARY: multiple pending reminders all fire correctly (no collision)', async () => { ... })
+})
+```
+
+---
+
+#### `tests/integration/polls.test.ts`
+
+```ts
+// Contract: each button click increments exactly one option's tally.
+// Contract: the same user clicking the same option twice counts only once.
+// Contract: tally is stored in the embed itself (survives bot restart).
+
+describe('Polls', () => {
+  it('CONTRACT: click increments tally in embed footer', async () => { ... })
+  it('CONTRACT: duplicate click from same user does not increment', async () => { ... })
+  it('CONTRACT: different users clicking different options tally independently', async () => { ... })
+
+  it('BOUNDARY: /poll with 1 option is rejected at creation', async () => { ... })
+  it('BOUNDARY: /poll with 6 options (>5) is rejected at creation', async () => { ... })
+  it('BOUNDARY: clicking button after poll has expired returns graceful error', async () => { ... })
+})
+```
+
+---
+
+#### `tests/integration/counting.test.ts`
+
+```ts
+// Contract: valid sequence advances the count.
+// Contract: wrong number resets count to 0 and posts a message naming the offender.
+// Contract: same user twice resets count to 0.
+// Contract: non-numeric messages in the counting channel reset the count.
+
+describe('Counting', () => {
+  it('CONTRACT: correct number from new user advances count', async () => { ... })
+  it('CONTRACT: wrong number resets count and announces the reset', async () => { ... })
+  it('CONTRACT: same user twice resets count', async () => { ... })
+  it('CONTRACT: non-numeric message resets count', async () => { ... })
+
+  it('BOUNDARY: first valid message is "1" (advancing from 0)', async () => { ... })
+  it('BOUNDARY: bot messages in counting channel are ignored', async () => { ... })
+  it('BOUNDARY: decimal numbers ("5.0") are treated as invalid', async () => { ... })
+})
+```
+
+---
+
+### Layer 4 — E2E (manual, pre-release only)
+
+Run before each phase is deployed to production. Requires a real Discord test server + dev bot token.
+
+| Flow | Pass criteria |
 |---|---|
-| Full onboarding | Join test server → verify welcome appears → click button → confirm role assigned |
-| Music end-to-end | `/play` in voice channel → audio audible → `/skip` → `/stop` leaves channel |
-| Moderation | `/ban` test account → confirm ban takes effect → check mod-log embed |
+| Full onboarding | Member joins → welcome appears → button click → role visible on member |
+| Music | `/play` → audio heard in voice channel → `/skip` → next song plays → `/stop` → bot leaves |
+| Moderation | `/ban` test account → account cannot rejoin → mod-log embed appears |
 
-No automated E2E in CI — the Discord API rate limits and the need for a real voice connection make automation impractical for a private bot.
+Not automated — Discord's rate limits and live voice requirements make CI E2E impractical.
 
 ---
 
 ### Test Infrastructure
-
-```
-tests/
-├── setup.ts              # Global: vi.mock for discord.js Client, set test env vars
-├── helpers/
-│   ├── mockInteraction.ts
-│   ├── mockMember.ts
-│   ├── mockMessage.ts
-│   └── testStorage.ts    # Redirects data/ reads/writes to a temp dir in tests
-└── vitest.config.ts
-```
 
 ```ts
 // vitest.config.ts
@@ -648,18 +983,40 @@ export default defineConfig({
   test: {
     globals: true,
     setupFiles: ['./tests/setup.ts'],
-    coverage: { provider: 'v8', thresholds: { lines: 80, functions: 80 } },
+    coverage: {
+      provider: 'v8',
+      thresholds: { lines: 80, functions: 80, branches: 75 },
+      exclude: ['tests/**', 'src/deploy-commands.ts', 'src/index.ts'],
+    },
   },
 })
 ```
 
-**Coverage target**: 80% lines/functions — but coverage is a floor, not a goal. A test that pads coverage without asserting meaningful behavior fails the TDD rule and should be removed.
+```ts
+// tests/helpers/testStorage.ts
+// Redirects all storage reads/writes to a per-test temp directory.
+// Each test gets a clean slate — no shared state between tests.
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+let tempDir: string
+
+export function initTestStorage() {
+  tempDir = mkdtempSync(join(tmpdir(), 'bot-test-'))
+  process.env.DATA_DIR = tempDir
+}
+export function resetStorage() {
+  rmSync(tempDir, { recursive: true, force: true })
+  initTestStorage()
+}
+```
 
 **Run tests:**
 ```bash
-npm test              # run all tests
-npm run test:watch    # watch mode during development
-npm run test:coverage # coverage report
+npm test                # all tests
+npm run test:watch      # watch mode during development (run before writing code)
+npm run test:coverage   # coverage report
 ```
 
 ---
