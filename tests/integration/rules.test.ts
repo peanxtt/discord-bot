@@ -1,16 +1,17 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { resetStorage } from '../helpers/testStorage'
+import { resetDb } from '../helpers/testDb'
 import { createMockInteraction } from '../helpers/mockInteraction'
 
-// Import after resetStorage sets DATA_DIR
+// Import after resetDb sets TURSO_URL
 let handleRulesAdd: (i: unknown) => Promise<void>
 let handleRulesList: (i: unknown) => Promise<void>
 let handleRulesRemove: (i: unknown) => Promise<void>
 let handleRulesClear: (i: unknown) => Promise<void>
 
 beforeEach(async () => {
-  resetStorage()
-  // Re-import to pick up fresh DATA_DIR
+  await resetDb()
+  vi.resetModules()
+  // Re-import to pick up fresh DB client
   const mod = await import('../../src/modules/rules/commands.ts?t=' + Date.now())
   handleRulesAdd = mod.handleRulesAdd
   handleRulesList = mod.handleRulesList

@@ -1,0 +1,42 @@
+name: Test & Deploy
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Type check
+        run: bun run typecheck
+
+      - name: Run tests
+        run: bun run test
+
+  deploy:
+    name: Deploy to Koyeb
+    needs: test
+    runs-on: ubuntu-latest
+    concurrency: deploy-group
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Koyeb CLI
+        run: curl -fsSL https://raw.githubusercontent.com/koyeb/koyeb-cli/main/install.sh | sh
+
+      - name: Deploy
+        run: ~/.koyeb/bin/koyeb service redeploy ${{ secrets.KOYEB_SERVICE_ID }}
+        env:
+          KOYEB_TOKEN: ${{ secrets.KOYEB_TOKEN }}

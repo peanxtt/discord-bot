@@ -1,68 +1,88 @@
-import { describe, it, expect, beforeEach } from 'vitest'
-import { initTestStorage, getTestDataDir } from '../helpers/testStorage'
-import { writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 
-// We'll test the Zod schema directly once config.ts is written
-// For now test the contract: what does loadConfig accept/reject?
+const VALID_ENV: Record<string, string> = {
+  BOT_TOKEN: 'test-token',
+  GUILD_ID: 'guild-123',
+  CLIENT_ID: 'client-123',
+  TURSO_URL: 'file:./data/local.db',
+  WELCOME_CHANNEL_ID: 'ch-welcome',
+  VERIFIED_ROLE_ID: 'role-verified',
+  MOD_LOG_CHANNEL_ID: 'ch-modlog',
+  LEVEL_UP_CHANNEL_ID: 'ch-levelup',
+}
 
 beforeEach(() => {
-  initTestStorage()
+  // Prevent process.exit from killing the test runner; make it throw instead
+  vi.spyOn(process, 'exit').mockImplementation((code) => {
+    throw new Error(`process.exit(${code})`)
+  })
+  // Reset all relevant env vars before each test
+  for (const key of Object.keys(VALID_ENV)) {
+    delete process.env[key]
+  }
+  vi.resetModules()
 })
 
-describe('config.json schema — contract', () => {
-  it('accepts a fully populated config', async () => {
-    writeFileSync(
-      join(getTestDataDir(), 'config.json'),
-      JSON.stringify({
-        WELCOME_CHANNEL_ID: 'ch-001',
-        VERIFIED_ROLE_ID: 'role-001',
-        MOD_LOG_CHANNEL_ID: 'ch-002',
-        LEVEL_UP_CHANNEL_ID: 'ch-003',
-      })
-    )
-    const { loadConfig } = await import('../../src/config.ts')
-    expect(() => loadConfig()).not.toThrow()
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+function setEnv(overrides: Record<string, string | undefined> = {}) {
+  const merged = { ...VALID_ENV, ...overrides }
+  for (const [k, v] of Object.entries(merged)) {
+    if (v === undefined) delete process.env[k]
+    else process.env[k] = v
+  }
+}
+
+describe('loadEnv — contract', () => {
+  it('CONTRACT: returns parsed env when all required vars are present', async () => {
+    setEnv()
+    const { loadEnv } = await import('../../src/config.ts?t=' + Date.now())
+    const env = loadEnv()
+    expect(env.BOT_TOKEN).toBe('test-token')
+    expect(env.TURSO_URL).toBe('file:./data/local.db')
+    expect(env.WELCOME_CHANNEL_ID).toBe('ch-welcome')
+    expect(env.VERIFIED_ROLE_ID).toBe('role-verified')
   })
 
-  it('throws on missing WELCOME_CHANNEL_ID', async () => {
-    writeFileSync(
-      join(getTestDataDir(), 'config.json'),
-      JSON.stringify({ VERIFIED_ROLE_ID: 'role-001', MOD_LOG_CHANNEL_ID: 'ch-002', LEVEL_UP_CHANNEL_ID: 'ch-003' })
-    )
-    const { loadConfig } = await import('../../src/config.ts')
-    expect(() => loadConfig()).toThrow()
+  it('CONTRACT: TURSO_AUTH_TOKEN is optional', async () => {
+    setEnv({ TURSO_AUTH_TOKEN: undefined })
+    const { loadEnv } = await import('../../src/config.ts?t=' + Date.now())
+    expect(() => loadEnv()).not.toThrow()
+    const env = loadEnv()
+    expect(env.TURSO_AUTH_TOKEN).toBeUndefined()
   })
 })
 
-describe('config.json schema — boundaries', () => {
-  it('throws on empty string channel ID', async () => {
-    writeFileSync(
-      join(getTestDataDir(), 'config.json'),
-      JSON.stringify({
-        WELCOME_CHANNEL_ID: '',
-        VERIFIED_ROLE_ID: 'role-001',
-        MOD_LOG_CHANNEL_ID: 'ch-002',
-        LEVEL_UP_CHANNEL_ID: 'ch-003',
-      })
-    )
-    const { loadConfig } = await import('../../src/config.ts')
-    expect(() => loadConfig()).toThrow()
+describe('loadEnv — boundaries', () => {
+  it('BOUNDARY: exits when BOT_TOKEN is missing', async () => {
+    setEnv({ BOT_TOKEN: undefined })
+    const { loadEnv } = await import('../../src/config.ts?t=' + Date.now())
+    expect(() => loadEnv()).toThrow('process.exit(1)')
   })
 
-  it('returns parsed config with correct shape', async () => {
-    writeFileSync(
-      join(getTestDataDir(), 'config.json'),
-      JSON.stringify({
-        WELCOME_CHANNEL_ID: 'ch-001',
-        VERIFIED_ROLE_ID: 'role-001',
-        MOD_LOG_CHANNEL_ID: 'ch-002',
-        LEVEL_UP_CHANNEL_ID: 'ch-003',
-      })
-    )
-    const { loadConfig } = await import('../../src/config.ts')
-    const config = loadConfig()
-    expect(config.WELCOME_CHANNEL_ID).toBe('ch-001')
-    expect(config.VERIFIED_ROLE_ID).toBe('role-001')
+  it('BOUNDARY: exits when TURSO_URL is missing', async () => {
+    setEnv({ TURSO_URL: undefined })
+    const { loadEnv } = await import('../../src/config.ts?t=' + Date.now())
+    expect(() => loadEnv()).toThrow('process.exit(1)')
+  })
+
+  it('BOUNDARY: exits when WELCOME_CHANNEL_ID is missing', async () => {
+    setEnv({ WELCOME_CHANNEL_ID: undefined })
+    const { loadEnv } = await import('../../src/config.ts?t=' + Date.now())
+    expect(() => loadEnv()).toThrow('process.exit(1)')
+  })
+
+  it('BOUNDARY: exits on empty string BOT_TOKEN', async () => {
+    setEnv({ BOT_TOKEN: '' })
+    const { loadEnv } = await import('../../src/config.ts?t=' + Date.now())
+    expect(() => loadEnv()).toThrow('process.exit(1)')
+  })
+
+  it('BOUNDARY: exits on empty string WELCOME_CHANNEL_ID', async () => {
+    setEnv({ WELCOME_CHANNEL_ID: '' })
+    const { loadEnv } = await import('../../src/config.ts?t=' + Date.now())
+    expect(() => loadEnv()).toThrow('process.exit(1)')
   })
 })

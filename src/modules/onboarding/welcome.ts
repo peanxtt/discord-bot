@@ -6,16 +6,16 @@ import {
   type GuildMember,
   type ButtonInteraction,
 } from 'discord.js'
-import { loadConfig } from '../../config.ts'
+import { loadEnv } from '../../config.ts'
 
 export async function handleMemberJoin(member: GuildMember): Promise<void> {
-  const config = loadConfig()
+  const env = loadEnv()
 
-  if (member.roles.cache.has(config.VERIFIED_ROLE_ID)) return
+  if (member.roles.cache.has(env.VERIFIED_ROLE_ID)) return
 
-  const channel = member.guild.channels.cache.get(config.WELCOME_CHANNEL_ID)
+  const channel = member.guild.channels.cache.get(env.WELCOME_CHANNEL_ID)
   if (!channel?.isTextBased()) {
-    console.error(`[onboarding] Welcome channel ${config.WELCOME_CHANNEL_ID} not found or not text-based`)
+    console.error(`[onboarding] Welcome channel ${env.WELCOME_CHANNEL_ID} not found or not text-based`)
     return
   }
 
@@ -34,7 +34,7 @@ export async function handleMemberJoin(member: GuildMember): Promise<void> {
 }
 
 export async function handleVerifyButton(interaction: ButtonInteraction): Promise<void> {
-  const config = loadConfig()
+  const env = loadEnv()
   const parts = interaction.customId.split(':')
   const memberId = parts[1] ?? interaction.user.id
 
@@ -47,7 +47,7 @@ export async function handleVerifyButton(interaction: ButtonInteraction): Promis
     return
   }
 
-  await member.roles.add(config.VERIFIED_ROLE_ID)
+  await member.roles.add(env.VERIFIED_ROLE_ID)
 
   const disabledButton = ButtonBuilder.from(interaction.component).setDisabled(true)
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(disabledButton)

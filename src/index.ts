@@ -2,11 +2,11 @@ import 'dotenv/config'
 import { Events } from 'discord.js'
 import { client } from './client.ts'
 import { loadEnv } from './config.ts'
+import { initDb } from './storage/db.ts'
 import { registerRulesModule } from './modules/rules/index.ts'
 import { registerOnboardingModule } from './modules/onboarding/index.ts'
 import { registerMusicModule } from './modules/music/index.ts'
 import { registerRolesModule } from './modules/roles/index.ts'
-import { drainWriteQueue } from './storage/json-store.ts'
 
 // Validate env on startup — exits with clear message if missing
 const env = loadEnv()
@@ -33,8 +33,9 @@ process.on('uncaughtException', (err) => {
 process.on('SIGTERM', () => {
   console.log('[process] SIGTERM received — shutting down')
   client.destroy()
-  // Drain the write queue before exiting so no in-flight JSON writes are lost
-  void drainWriteQueue().then(() => process.exit(0))
+  process.exit(0)
 })
 
+// Initialise DB schema then connect to Discord
+await initDb()
 await client.login(env.BOT_TOKEN)

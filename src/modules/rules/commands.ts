@@ -12,14 +12,14 @@ export async function handleRulesAdd(interaction: ChatInputCommandInteraction): 
     return
   }
   const text = interaction.options.getString('text', true)
-  const rules = readRules(interaction.guildId!)
+  const rules = await readRules(interaction.guildId!)
   rules.push(text)
   await writeRules(interaction.guildId!, rules)
   await interaction.reply({ content: `Rule ${rules.length} added.`, ephemeral: true })
 }
 
 export async function handleRulesList(interaction: ChatInputCommandInteraction): Promise<void> {
-  const rules = readRules(interaction.guildId!)
+  const rules = await readRules(interaction.guildId!)
   if (rules.length === 0) {
     await interaction.reply({ content: 'No rules have been set yet.', ephemeral: true })
     return
@@ -38,7 +38,7 @@ export async function handleRulesRemove(interaction: ChatInputCommandInteraction
   }
   const number = interaction.options.getInteger('number', true)
   const index = number - 1
-  const rules = readRules(interaction.guildId!)
+  const rules = await readRules(interaction.guildId!)
   if (index < 0 || index >= rules.length) {
     await interaction.reply({ content: `No rule at position ${number}.`, ephemeral: true })
     return

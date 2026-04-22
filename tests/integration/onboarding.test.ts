@@ -1,31 +1,24 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { resetStorage, getTestDataDir } from '../helpers/testStorage'
 import { createMockMember } from '../helpers/mockMember'
 import { createMockButtonInteraction } from '../helpers/mockInteraction'
-import { writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-
-function writeConfig() {
-  writeFileSync(
-    join(getTestDataDir(), 'config.json'),
-    JSON.stringify({
-      WELCOME_CHANNEL_ID: 'welcome-channel',
-      VERIFIED_ROLE_ID: 'verified-role',
-      MOD_LOG_CHANNEL_ID: 'mod-log',
-      LEVEL_UP_CHANNEL_ID: 'level-up',
-    })
-  )
-}
 
 beforeEach(() => {
-  resetStorage()
-  writeConfig()
+  // Config values are now env vars — no file system needed
+  process.env['WELCOME_CHANNEL_ID'] = 'welcome-channel'
+  process.env['VERIFIED_ROLE_ID'] = 'verified-role'
+  process.env['MOD_LOG_CHANNEL_ID'] = 'mod-log'
+  process.env['LEVEL_UP_CHANNEL_ID'] = 'level-up'
+  // Stub the required bot env vars so loadEnv() passes
+  process.env['BOT_TOKEN'] = 'test-token'
+  process.env['GUILD_ID'] = 'test-guild'
+  process.env['CLIENT_ID'] = 'test-client'
+  process.env['TURSO_URL'] = 'file::memory:?cache=shared'
   vi.resetModules()
 })
 
 describe('Onboarding — contract', () => {
   it('CONTRACT: welcome embed is sent to the configured channel on member join', async () => {
-    const { handleMemberJoin } = await import('../../src/modules/onboarding/welcome.ts')
+    const { handleMemberJoin } = await import('../../src/modules/onboarding/welcome.ts?t=' + Date.now())
     const member = createMockMember({ id: 'new-member' })
     await handleMemberJoin(member)
 
@@ -37,7 +30,7 @@ describe('Onboarding — contract', () => {
   })
 
   it('CONTRACT: welcome embed contains the member name', async () => {
-    const { handleMemberJoin } = await import('../../src/modules/onboarding/welcome.ts')
+    const { handleMemberJoin } = await import('../../src/modules/onboarding/welcome.ts?t=' + Date.now())
     const member = createMockMember({ id: 'new-member', displayName: 'Alice' })
     await handleMemberJoin(member)
 
@@ -48,7 +41,7 @@ describe('Onboarding — contract', () => {
   })
 
   it('CONTRACT: welcome embed contains a verify button', async () => {
-    const { handleMemberJoin } = await import('../../src/modules/onboarding/welcome.ts')
+    const { handleMemberJoin } = await import('../../src/modules/onboarding/welcome.ts?t=' + Date.now())
     const member = createMockMember({ id: 'new-member' })
     await handleMemberJoin(member)
 
@@ -59,7 +52,7 @@ describe('Onboarding — contract', () => {
   })
 
   it('CONTRACT: verify button click assigns the verified role', async () => {
-    const { handleVerifyButton } = await import('../../src/modules/onboarding/welcome.ts')
+    const { handleVerifyButton } = await import('../../src/modules/onboarding/welcome.ts?t=' + Date.now())
     const interaction = createMockButtonInteraction({
       customId: 'verify:member-abc',
       userId: 'user-xyz',
@@ -72,7 +65,7 @@ describe('Onboarding — contract', () => {
   })
 
   it('CONTRACT: verify button is disabled after being clicked', async () => {
-    const { handleVerifyButton } = await import('../../src/modules/onboarding/welcome.ts')
+    const { handleVerifyButton } = await import('../../src/modules/onboarding/welcome.ts?t=' + Date.now())
     const interaction = createMockButtonInteraction({ customId: 'verify:member-abc', memberId: 'member-abc' })
     await handleVerifyButton(interaction)
 
@@ -86,7 +79,7 @@ describe('Onboarding — contract', () => {
 
 describe('Onboarding — boundaries', () => {
   it('BOUNDARY: already-verified member does not receive a second welcome', async () => {
-    const { handleMemberJoin } = await import('../../src/modules/onboarding/welcome.ts')
+    const { handleMemberJoin } = await import('../../src/modules/onboarding/welcome.ts?t=' + Date.now())
     const member = createMockMember({ id: 'existing', hasRole: true, verifiedRoleId: 'verified-role' })
     await handleMemberJoin(member)
 
@@ -97,7 +90,7 @@ describe('Onboarding — boundaries', () => {
 
 describe('Onboarding — behaviour', () => {
   it('BEHAVIOUR: verify button is associated with the joining member ID', async () => {
-    const { handleMemberJoin } = await import('../../src/modules/onboarding/welcome.ts')
+    const { handleMemberJoin } = await import('../../src/modules/onboarding/welcome.ts?t=' + Date.now())
     const member = createMockMember({ id: 'member-999' })
     await handleMemberJoin(member)
 

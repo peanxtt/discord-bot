@@ -1,20 +1,19 @@
-import { z } from 'zod'
-import { readJson, writeJson } from '../../storage/json-store.ts'
+import { getDb } from '../../storage/db.ts'
 
-const GuildRolesSchema = z.object({ assignable: z.array(z.string()) })
-const RolesFileSchema = z.record(z.string(), GuildRolesSchema)
-
-export function readAssignableRoles(guildId: string): string[] {
-  const raw = readJson<unknown>('roles.json', {})
-  const parsed = RolesFileSchema.safeParse(raw)
-  const data = parsed.success ? parsed.data : {}
-  return data[guildId]?.assignable ?? []
+export async function readAssignableRoles(guildId: string): Promise<string[]> {
+  const db = getDb()
+  const result = await db.execute({
+    sql: 'SELECT assignable FROM guild_roles WHERE guild_id = ?',
+    args: [guildId],
+  })
+  if (result.rows.length === 0) return []
+  return JSON.parse((result.rows[0]?.['assignable'] ?? '[]') as string) as string[]
 }
 
-export function writeAssignableRoles(guildId: string, ids: string[]): Promise<void> {
-  const raw = readJson<unknown>('roles.json', {})
-  const parsed = RolesFileSchema.safeParse(raw)
-  const data = parsed.success ? parsed.data : {}
-  data[guildId] = { assignable: ids }
-  return writeJson('roles.json', data)
+export async function writeAssignableRoles(guildId: string, ids: string[]): Promise<void> {
+  const db = getDb()
+  await db.execute({
+    sql: 'INSERT OR REPLACE INTO guild_roles (guild_id, assignable) VALUES (?, ?)',
+    args: [guildId, JSON.stringify(ids)],
+  })
 }

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import type { GuildMember } from 'discord.js'
-import { resetStorage } from '../helpers/testStorage'
+import { resetDb } from '../helpers/testDb'
 import { createMockInteraction } from '../helpers/mockInteraction'
 import { createMockSelectMenuInteraction } from '../helpers/mockSelectMenu'
 
@@ -18,7 +18,8 @@ function makeGuildRoles(...roles: { id: string; name: string }[]) {
 }
 
 beforeEach(async () => {
-  resetStorage()
+  await resetDb()
+  vi.resetModules()
   const mod = await import('../../src/modules/roles/commands.ts?t=' + Date.now())
   handleRolesMenu = mod.handleRolesMenu
   handleRolesSelect = mod.handleRolesSelect
@@ -61,7 +62,7 @@ describe('/roles-config add — contract', () => {
     await handleConfigAdd(createMockInteraction('roles-config', opts))
 
     const { readAssignableRoles } = await import('../../src/modules/roles/storage.ts?t=' + Date.now())
-    const ids = readAssignableRoles('guild-123')
+    const ids = await readAssignableRoles('guild-123')
     expect(ids.filter((id: string) => id === ROLE_A.id)).toHaveLength(1)
   })
 
@@ -91,7 +92,7 @@ describe('/roles-config remove — contract', () => {
     }))
 
     const { readAssignableRoles } = await import('../../src/modules/roles/storage.ts?t=' + Date.now())
-    expect(readAssignableRoles('guild-123')).not.toContain(ROLE_A.id)
+    expect(await readAssignableRoles('guild-123')).not.toContain(ROLE_A.id)
   })
 
   it('BOUNDARY: removing a non-present role does not throw', async () => {

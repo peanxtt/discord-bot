@@ -4,7 +4,7 @@ import { readAssignableRoles, writeAssignableRoles } from './storage.ts'
 
 export async function handleRolesMenu(interaction: ChatInputCommandInteraction): Promise<void> {
   const guildId = interaction.guildId!
-  const allIds = readAssignableRoles(guildId)
+  const allIds = await readAssignableRoles(guildId)
   const validIds = allIds.filter(id => interaction.guild!.roles.cache.has(id))
 
   if (validIds.length === 0) {
@@ -34,7 +34,7 @@ export async function handleRolesMenu(interaction: ChatInputCommandInteraction):
 export async function handleRolesSelect(interaction: StringSelectMenuInteraction): Promise<void> {
   const guildId = interaction.guildId!
   const desired = new Set(interaction.values)
-  const assignable = new Set(readAssignableRoles(guildId))
+  const assignable = new Set(await readAssignableRoles(guildId))
 
   const member = interaction.member as GuildMember
   const currentHeld = new Set([...member.roles.cache.keys()].filter(id => assignable.has(id)))
@@ -52,7 +52,7 @@ export async function handleRolesSelect(interaction: StringSelectMenuInteraction
 export async function handleConfigAdd(interaction: ChatInputCommandInteraction): Promise<void> {
   const guildId = interaction.guildId!
   const role = interaction.options.getRole('role', true)
-  const ids = readAssignableRoles(guildId)
+  const ids = await readAssignableRoles(guildId)
 
   if (ids.includes(role.id)) {
     await interaction.reply({ content: `ℹ <@&${role.id}> is already in the list.`, ephemeral: true })
@@ -67,7 +67,7 @@ export async function handleConfigAdd(interaction: ChatInputCommandInteraction):
 export async function handleConfigRemove(interaction: ChatInputCommandInteraction): Promise<void> {
   const guildId = interaction.guildId!
   const role = interaction.options.getRole('role', true)
-  const ids = readAssignableRoles(guildId)
+  const ids = await readAssignableRoles(guildId)
   const index = ids.indexOf(role.id)
 
   if (index === -1) {
@@ -82,7 +82,7 @@ export async function handleConfigRemove(interaction: ChatInputCommandInteractio
 
 export async function handleConfigList(interaction: ChatInputCommandInteraction): Promise<void> {
   const guildId = interaction.guildId!
-  const ids = readAssignableRoles(guildId)
+  const ids = await readAssignableRoles(guildId)
 
   if (ids.length === 0) {
     await interaction.reply({ content: 'No self-assignable roles configured yet.', ephemeral: true })
