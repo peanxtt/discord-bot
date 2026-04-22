@@ -3,12 +3,14 @@ import type { ChatInputCommandInteraction, ButtonInteraction, GuildMember } from
 
 export interface MockInteractionOptions {
   subcommand?: string
-  options?: Record<string, string | number | boolean | null>
+  options?: Record<string, string | number | boolean | { id: string; name: string } | null>
   isAdmin?: boolean
   userId?: string
   guildId?: string
   channelId?: string
   voiceChannelId?: string | null
+  guildRoles?: Map<string, { id: string; name: string }>
+  memberRoleIds?: string[]
 }
 
 export function createMockInteraction(
@@ -23,7 +25,11 @@ export function createMockInteraction(
     guildId = 'guild-123',
     channelId = 'channel-123',
     voiceChannelId = null,
+    guildRoles = new Map<string, { id: string; name: string }>(),
+    memberRoleIds = [],
   } = opts
+
+  const memberRolesCache = new Map(memberRoleIds.map(id => [id, { id }]))
 
   return {
     commandName,
@@ -31,13 +37,15 @@ export function createMockInteraction(
     channelId,
     user: { id: userId, tag: 'TestUser#0001', toString: () => `<@${userId}>` },
     memberPermissions: { has: vi.fn().mockReturnValue(isAdmin) },
+    guild: { roles: { cache: guildRoles } },
     member: {
       id: userId,
       displayName: 'TestUser',
       permissions: { has: vi.fn().mockReturnValue(isAdmin) },
       roles: {
-        cache: new Map(),
+        cache: memberRolesCache,
         add: vi.fn().mockResolvedValue(undefined),
+        remove: vi.fn().mockResolvedValue(undefined),
       },
       voice: {
         channel: voiceChannelId
@@ -51,6 +59,7 @@ export function createMockInteraction(
       getInteger: vi.fn((name: string) => (options[name] as number | null | undefined) ?? null),
       getNumber: vi.fn((name: string) => (options[name] as number | null | undefined) ?? null),
       getBoolean: vi.fn((name: string) => (options[name] as boolean | null | undefined) ?? null),
+      getRole: vi.fn((name: string) => (options[name] as { id: string; name: string } | null | undefined) ?? null),
       getUser: vi.fn().mockReturnValue(null),
       getMember: vi.fn().mockReturnValue(null),
     },

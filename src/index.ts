@@ -5,6 +5,7 @@ import { loadEnv } from './config.ts'
 import { registerRulesModule } from './modules/rules/index.ts'
 import { registerOnboardingModule } from './modules/onboarding/index.ts'
 import { registerMusicModule } from './modules/music/index.ts'
+import { registerRolesModule } from './modules/roles/index.ts'
 import { drainWriteQueue } from './storage/json-store.ts'
 
 // Validate env on startup — exits with clear message if missing
@@ -14,6 +15,7 @@ const env = loadEnv()
 registerOnboardingModule(client)
 registerRulesModule(client)
 registerMusicModule(client)
+registerRolesModule(client)
 
 // Log when bot is ready
 client.once(Events.ClientReady, (c) => {
